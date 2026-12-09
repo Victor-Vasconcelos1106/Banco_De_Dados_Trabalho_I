@@ -53,6 +53,14 @@ CREATE TABLE log_reservas (
     op_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE INDEX idx_reservas_usuario_ativas
+ON reservas (id_usuario, upper(periodo))
+WHERE status = 'ATIVA';
+
+CREATE INDEX idx_reservas_sala_dia_ativas
+ON reservas (id_sala, ((lower(periodo) AT TIME ZONE 'America/Sao_Paulo')::date))
+WHERE status = 'ATIVA';
+
 CREATE OR REPLACE FUNCTION fn_log_reservas()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -370,6 +378,4 @@ GRANT USAGE ON SCHEMA public TO app_reservas;
 GRANT SELECT ON v_agenda_dia, v_reservas_usuario, mv_ocupacao_mensal TO app_reservas;
 GRANT EXECUTE ON FUNCTION fn_criar_reserva(INT, INT, TSTZRANGE) TO app_reservas;
 GRANT EXECUTE ON FUNCTION fn_cancelar_reserva(INT, INT) TO app_reservas;
-
-
-
+GRANT EXECUTE ON FUNCTION taxa_ocupacao(INT, TIMESTAMPTZ) TO app_reservas;

@@ -1,8 +1,5 @@
--- ============================================================================
--- CONSULTAS ANALÍTICAS - SISTEMA DE RESERVA DE SALAS E LABORATÓRIOS
--- ============================================================================
 
--- 1. Salas bem equipadas com mais reservas (JOIN + GROUP BY + HAVING)
+-- Salas bem equipadas com mais reservas 
 SELECT
     s.nome_sala,
     COUNT(DISTINCT sr.id_recurso) AS qtd_recursos,
@@ -17,7 +14,7 @@ HAVING COUNT(DISTINCT sr.id_recurso) >= 2
 ORDER BY total_reservas DESC;
 
 
--- 2. Ranking de reservas por sala em cada mês (CTE + JOIN + RANK() OVER)
+-- Ranking de reservas por sala em cada mês
 WITH reservas_mes AS (
     SELECT
         date_trunc('month', lower(r.periodo))::date AS mes,
@@ -37,7 +34,7 @@ FROM reservas_mes
 ORDER BY mes, rank_mes;
 
 
--- 3. Usuários com mais reservas que a média (Subconsulta + GROUP BY + HAVING)
+-- Usuários com mais reservas que a média 
 SELECT
     u.nome_usuario,
     COUNT(r.id_reserva) AS qtd_reservas
@@ -57,7 +54,7 @@ HAVING COUNT(r.id_reserva) > (
 ORDER BY qtd_reservas DESC;
 
 
--- 4. Recursos mais presentes em salas reservadas (JOIN + GROUP BY + DENSE_RANK())
+-- Recursos mais presentes em salas reservadas 
 SELECT
     rec.nome_recurso,
     COUNT(DISTINCT sr.id_sala) AS qtd_salas,
@@ -73,7 +70,7 @@ HAVING COUNT(DISTINCT sr.id_sala) >= 3
 ORDER BY total_reservas DESC;
 
 
--- 5. Volume de reservas por hora do dia (CTE + GROUP BY + SUM() OVER)
+-- Volume de reservas por hora do dia 
 WITH por_hora AS (
     SELECT
         EXTRACT(HOUR FROM (lower(periodo) AT TIME ZONE 'America/Sao_Paulo'))::int AS hora,
