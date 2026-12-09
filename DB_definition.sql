@@ -3,6 +3,8 @@ CREATE EXTENSION IF NOT EXISTS btree_gist;
 CREATE TYPE status_reserva AS ENUM ('ATIVA', 'CANCELADA', 'CONCLUIDA');
 CREATE TYPE op_code AS ENUM ('adicionada', 'alterada', 'cancelada', 'removida');
 
+
+
 CREATE TABLE usuarios (
     id_usuario INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     nome_usuario VARCHAR(255) NOT NULL
@@ -35,12 +37,14 @@ CREATE TABLE reservas (
     periodo TSTZRANGE NOT NULL,
     status status_reserva NOT NULL DEFAULT 'ATIVA',
 
+    -- Impede sobreposição apenas entre reservas ATIVAS da mesma sala
     CONSTRAINT sem_conflito EXCLUDE USING gist (id_sala WITH =, periodo WITH &&) WHERE (status = 'ATIVA'),
     CONSTRAINT periodo_vazio CHECK (NOT isempty(periodo)),
     CONSTRAINT periodo_negativo CHECK (upper(periodo) > lower(periodo)),
     CONSTRAINT periodo_lower CHECK (lower(periodo) IS NOT NULL),
     CONSTRAINT periodo_upper CHECK (upper(periodo) IS NOT NULL),
 
+    -- RESTRICT impede apagar sala ou usuário que ainda possua histórico de reservas
     FOREIGN KEY (id_sala) REFERENCES salas(id_sala) ON DELETE RESTRICT ON UPDATE CASCADE,
     FOREIGN KEY (id_usuario) REFERENCES usuarios(id_usuario) ON DELETE RESTRICT ON UPDATE CASCADE
 );
@@ -53,17 +57,26 @@ CREATE TABLE log_reservas (
     op_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+
+
+-- Índice 1: Otimiza a contagem de reservas ativas futuras por usuário (trigger fn_max_reservas e v_reservas_usuario)
 CREATE INDEX idx_reservas_usuario_ativas
 ON reservas (id_usuario, upper(periodo))
 WHERE status = 'ATIVA';
 
+-- Índice 2: Otimiza a consulta de agenda diária por sala e dia (view v_agenda_dia)
 CREATE INDEX idx_reservas_sala_dia_ativas
 ON reservas (id_sala, ((lower(periodo) AT TIME ZONE 'America/Sao_Paulo')::date))
 WHERE status = 'ATIVA';
 
+
+
+-- (a) Auditoria completa: INSERT, UPDATE (alteração/cancelamento) e DELETE
 CREATE OR REPLACE FUNCTION fn_log_reservas()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
@@ -91,9 +104,12 @@ BEGIN
 END;
 $$;
 
+-- (b) Regra de negócio: máximo de 3 reservas ATIVAS e FUTURAS por usuário
 CREATE OR REPLACE FUNCTION fn_max_reservas()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_ativas_futuras INT;
@@ -126,6 +142,7 @@ AFTER INSERT OR UPDATE OR DELETE ON reservas
 FOR EACH ROW
 EXECUTE FUNCTION fn_log_reservas();
 
+-- Funcionalidade 2: Criar reserva
 CREATE OR REPLACE FUNCTION fn_criar_reserva(
     p_id_sala    INT,
     p_id_usuario INT,
@@ -133,6 +150,8 @@ CREATE OR REPLACE FUNCTION fn_criar_reserva(
 )
 RETURNS INT
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_novo_id INT;
@@ -168,12 +187,15 @@ EXCEPTION
 END;
 $$;
 
+-- Funcionalidade 3: Cancelar reserva
 CREATE OR REPLACE FUNCTION fn_cancelar_reserva(
     p_id_reserva INT,
     p_id_usuario INT
 )
 RETURNS BOOLEAN
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_status status_reserva;
@@ -205,6 +227,7 @@ BEGIN
 END;
 $$;
 
+-- Taxa de ocupação (regra de reservas por mês)
 CREATE OR REPLACE FUNCTION taxa_ocupacao(
     p_id_sala INT,
     p_mes     TIMESTAMPTZ
@@ -243,6 +266,9 @@ BEGIN
 END;
 $$;
 
+
+
+-- View 1: Agenda de salas (Funcionalidade 1)
 CREATE OR REPLACE VIEW v_agenda_dia AS
 SELECT
     r.id_reserva,
@@ -259,6 +285,7 @@ JOIN salas s ON s.id_sala = r.id_sala
 JOIN usuarios u ON u.id_usuario = r.id_usuario
 WHERE r.status = 'ATIVA';
 
+-- View 2: Histórico e reservas de cada usuário
 CREATE OR REPLACE VIEW v_reservas_usuario AS
 SELECT
     u.id_usuario,
@@ -273,6 +300,7 @@ FROM usuarios u
 JOIN reservas r ON r.id_usuario = u.id_usuario
 JOIN salas s ON s.id_sala = r.id_sala;
 
+-- Materialized View: Relatório mensal de ocupação (Funcionalidade 4)
 CREATE MATERIALIZED VIEW mv_ocupacao_mensal AS
 SELECT
     s.id_sala,
@@ -292,10 +320,12 @@ GROUP BY s.id_sala, s.nome_sala, date_trunc('month', lower(r.periodo));
 CREATE UNIQUE INDEX idx_mv_ocupacao_mensal_pk
 ON mv_ocupacao_mensal (id_sala, mes_referencia);
 
+
+
 DO $$
 DECLARE
     v_total_reservas INT := 10000;
-    v_n_usuarios     INT := 10000 / 3 + 1;
+    v_n_usuarios     INT := 10000;
     v_n_salas        INT := 200;
     v_n_recursos     INT := 50;
     v_sala_id        INT;
@@ -363,6 +393,8 @@ END $$;
 REFRESH MATERIALIZED VIEW mv_ocupacao_mensal;
 ANALYZE;
 
+
+
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_reservas') THEN
@@ -378,4 +410,3 @@ GRANT USAGE ON SCHEMA public TO app_reservas;
 GRANT SELECT ON v_agenda_dia, v_reservas_usuario, mv_ocupacao_mensal TO app_reservas;
 GRANT EXECUTE ON FUNCTION fn_criar_reserva(INT, INT, TSTZRANGE) TO app_reservas;
 GRANT EXECUTE ON FUNCTION fn_cancelar_reserva(INT, INT) TO app_reservas;
-GRANT EXECUTE ON FUNCTION taxa_ocupacao(INT, TIMESTAMPTZ) TO app_reservas;
